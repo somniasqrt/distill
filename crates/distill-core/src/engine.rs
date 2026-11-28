@@ -1,9 +1,9 @@
 use rand::SeedableRng;
 use rand::rngs::StdRng;
 
-use crate::ast::*;
-use crate::config::{Config, ConfigError};
+use crate::config::{Config, ConfigError, Fitness};
 use crate::dataset::Dataset;
+use crate::{ast::*};
 
 #[derive(Clone, Debug)]
 pub struct Individual {
@@ -21,20 +21,37 @@ impl Individual {
             complexity,
         }
     }
-    pub fn evaluate_fitness(&mut self, dataset: &Dataset) {
-        let mse = 1.0 / dataset.outputs.len() as f64
-            * dataset
-                .inputs
-                .iter()
-                .zip(dataset.outputs.iter())
-                .map(|(i, o)| {
-                    let pred = self.node.evaluate(i);
-                    let err = pred - o;
-                    err * err
-                })
-                .sum::<f64>();
-        self.fitness = if mse.is_finite() { mse } else { f64::INFINITY };
-        self.complexity = self.node.count();
+    pub fn evaluate_fitness(&mut self, dataset: &Dataset, fit: &Fitness) {
+        let n = dataset.outputs.len() as f64;
+        let errs = dataset
+            .inputs
+            .iter()
+            .zip(dataset.outputs.iter())
+            .map(|(i, o)| self.node.evaluate(i) - o)
+            .collect::<Vec<f64>>();
+        let mean_of = |f: fn(f64) -> f64| errs.iter().map(|&e| f(e)).sum::<f64>() / n;
+        let score = match fit {
+            Fitness::Mse => mean_of(|e| e * e),
+            Fitness::Mae => mean_of(|e| e.abs()),
+            Fitness::LogAbsErr => mean_of(|e| (1.0 + e.abs()).ln()),
+            Fitness::RSquared => {
+                let mean_y = dataset.outputs.iter().sum::<f64>() / n;
+                let ss_tot = dataset
+                    .outputs
+                    .iter()
+                    .map(|o| {
+                        let e = o - mean_y;
+                        e * e
+                    })
+                    .sum::<f64>();
+                (n * mean_of(|e| e * e)) / ss_tot
+            }
+        };
+        self.fitness = if score.is_finite() {
+            score
+        } else {
+            f64::INFINITY
+        };
     }
 }
 
@@ -68,18 +85,12 @@ mod tests {
 
     #[test]
     fn test_fitness_evaluate_exact() {
-        let dataset = Dataset::new(
-            vec!["x".to_string()],
-            vec![vec![1.0], vec![2.0], vec![3.0]],
-            "y".to_string(),
-            vec![2.0, 4.0, 6.0],
-        )
-        .expect("Valid dataset");
+        let dataset = linear_dataset();
 
         // 2.0 * x
         let tree = Node::binary(BinaryOp::Mul, Node::Const(2.0), Node::Var(0));
         let mut ind = Individual::new(tree);
-        ind.evaluate_fitness(&dataset);
+        ind.evaluate_fitness(&dataset, &Fitness::Mse);
 
         assert_eq!(ind.fitness, 0.0);
     }
@@ -87,20 +98,14 @@ mod tests {
     #[test]
     fn test_fitness_evaluate_imperfect() {
         // [2.0, 4.0, 6.0]
-        let dataset = Dataset::new(
-            vec!["x".to_string()],
-            vec![vec![1.0], vec![2.0], vec![3.0]],
-            "y".to_string(),
-            vec![2.0, 4.0, 6.0],
-        )
-        .expect("Valid dataset");
+        let dataset = linear_dataset();
 
         // Model x -> predictions: [1.0, 2.0, 3.0]
         // Errors (2-1)^2 = 1, (4-2)^2 = 4, (6-3)^2 = 9
         // MSE = (1 + 4 + 9) / 3 = 14 / 3 ~ 4.6666667
         let tree = Node::Var(0);
         let mut ind = Individual::new(tree);
-        ind.evaluate_fitness(&dataset);
+        ind.evaluate_fitness(&dataset, &Fitness::Mse);
 
         let expected_mse = 14.0 / 3.0;
         assert!(
@@ -109,5 +114,86 @@ mod tests {
             expected_mse,
             ind.fitness
         );
+    }
+    
+    const ALL_FITNESS: [Fitness; 4] = [
+        Fitness::Mse,
+        Fitness::Mae,
+        Fitness::LogAbsErr,
+        Fitness::RSquared,
+    ];
+
+    /// y = 2x on x = 1, 2, 3
+    fn linear_dataset() -> Dataset {
+        Dataset::new(
+            &["x"],
+            vec![vec![1.0], vec![2.0], vec![3.0]],
+            "y",
+            vec![2.0, 4.0, 6.0],
+        )
+        .expect("valid dataset")
+    }
+
+    fn fitness_of(tree: Node, fit: Fitness) -> f64 {
+        let mut ind = Individual::new(tree);
+        ind.evaluate_fitness(&linear_dataset(), &fit);
+        ind.fitness
+    }
+
+    #[test]
+    fn test_evaluate_fitness_ideal() {
+        // 2x fits y = 2x exactly, every metric must be 0
+        for fit in ALL_FITNESS {
+            let tree = Node::binary(BinaryOp::Mul, Node::Const(2.0), Node::Var(0));
+            assert_eq!(fitness_of(tree, fit), 0.0, "{fit:?}");
+        }
+    }
+
+    #[test]
+    fn test_evaluate_fitness_known_values() {
+        // formula x on y = [2, 4, 6] gives errors [-1, -2, -3]
+        // MSE  = (1 + 4 + 9) / 3
+        // MAE  = (1 + 2 + 3) / 3
+        // LAE  = (ln 2 + ln 3 + ln 4) / 3
+        // 1-R2 = SSE / SS_tot = 14 / 8, mean y = 4, SS_tot = 4 + 0 + 4
+        let cases = [
+            (Fitness::Mse, 14.0 / 3.0),
+            (Fitness::Mae, 2.0),
+            (
+                Fitness::LogAbsErr,
+                (2.0_f64.ln() + 3.0_f64.ln() + 4.0_f64.ln()) / 3.0,
+            ),
+            (Fitness::RSquared, 14.0 / 8.0),
+        ];
+        for (fit, expected) in cases {
+            let got = fitness_of(Node::Var(0), fit);
+            assert!(
+                (got - expected).abs() < 1e-12,
+                "{fit:?}: expected {expected}, got {got}"
+            );
+        }
+    }
+
+    #[test]
+    fn test_evaluate_fitness_inf_tree() {
+        let overflow = || Node::binary(BinaryOp::Mul, Node::Const(1e300), Node::Const(1e300));
+        for fit in ALL_FITNESS {
+            assert_eq!(fitness_of(overflow(), fit), f64::INFINITY, "inf, {fit:?}");
+            let nan = Node::unary(UnaryOp::Sin, overflow());
+            assert_eq!(fitness_of(nan, fit), f64::INFINITY, "NaN, {fit:?}");
+        }
+    }
+
+    #[test]
+    fn test_evaluate_fitness_better_is_lower() {
+        for fit in ALL_FITNESS {
+            let close = Node::binary(
+                BinaryOp::Add,
+                Node::binary(BinaryOp::Mul, Node::Const(2.0), Node::Var(0)),
+                Node::Const(0.1),
+            );
+            let far = Node::Var(0);
+            assert!(fitness_of(close, fit) < fitness_of(far, fit), "{fit:?}");
+        }
     }
 }

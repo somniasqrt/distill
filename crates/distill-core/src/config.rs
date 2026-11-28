@@ -6,7 +6,8 @@ use crate::ast::{BinaryOp, UnaryOp};
 pub enum Fitness {
     Mse,
     Mae,
-    LogErr,
+    /// mean from ln(1 + |err|) as Schmidt and Lipson
+    LogAbsErr,
     RSquared,
 }
 
@@ -61,6 +62,15 @@ impl Config {
             return Err(ConfigError::IncorrectProb { what, found });
         }
         Ok(())
+    }
+
+    pub fn elite_count(&self) -> usize {
+        (self.elitism * self.population_size as f64).ceil().max(1.0) as usize
+    }
+    pub fn tournament_k(&self) -> usize {
+        (self.tournament_size * self.population_size as f64)
+            .ceil()
+            .max(2.0) as usize
     }
 }
 
@@ -181,6 +191,68 @@ mod tests {
                 binary_ops: vec![],
                 ..Default::default()
             })
+        );
+    }
+
+    #[test]
+    fn test_elite_count() {
+        assert_eq!(
+            Config {
+                elitism: 0.01,
+                population_size: 500,
+                ..Default::default()
+            }
+            .elite_count(),
+            5
+        );
+        assert_eq!(
+            Config {
+                elitism: 0.01,
+                population_size: 2,
+                ..Default::default()
+            }
+            .elite_count(),
+            1
+        );
+        assert_eq!(
+            Config {
+                elitism: 1.0,
+                population_size: 500,
+                ..Default::default()
+            }
+            .elite_count(),
+            500
+        );
+    }
+
+    #[test]
+    fn test_tournament_k() {
+        assert_eq!(
+            Config {
+                tournament_size: 0.01,
+                population_size: 500,
+                ..Default::default()
+            }
+            .tournament_k(),
+            5
+        );
+        assert_eq!(
+            Config {
+                tournament_size: 0.01,
+                population_size: 2,
+                ..Default::default()
+            }
+            .tournament_k(),
+            2
+        );
+        assert_eq!(
+            Config {
+                tournament_size: 1.0,
+                population_size: 500,
+                ..Default::default()
+            }
+            .tournament_k(),
+            500
         );
     }
 }

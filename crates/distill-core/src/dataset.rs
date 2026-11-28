@@ -20,9 +20,9 @@ pub struct Dataset {
 
 impl Dataset {
     pub fn new(
-        names: Vec<String>,
+        names: &[&str],
         inputs: Vec<Vec<f64>>,
-        out: String,
+        out: &str,
         outputs: Vec<f64>,
     ) -> Result<Self, DatasetError> {
         if names.is_empty() || inputs.is_empty() || outputs.is_empty() {
@@ -51,6 +51,8 @@ impl Dataset {
         if let Some(row) = outputs.iter().position(|v| !v.is_finite()) {
             return Err(DatasetError::NonFiniteOutput { row });
         }
+        let names = names.iter().map(|i| i.to_string()).collect();
+        let out = out.to_string();
         Ok(Self {
             names,
             inputs,
@@ -146,26 +148,33 @@ mod tests {
 
     #[test]
     fn test_dataset_validation() {
-        assert!(
-            Dataset::new(
-                vec!["x".to_string()],
-                vec![vec![1.0], vec![2.0]],
-                "y".to_string(),
-                vec![1.0]
-            )
-            .is_err()
-        );
-
-        assert!(Dataset::new(vec![], vec![], "".to_string(), vec![]).is_err());
-
-        assert!(
-            Dataset::new(
-                vec!["x".to_string()],
-                vec![vec![f64::NAN]],
-                "y".to_string(),
-                vec![1.0]
-            )
-            .is_err()
-        );
+        assert!(matches!(
+            Dataset::new(&[], vec![], "y", vec![]),
+            Err(DatasetError::Empty)
+        ));
+        assert!(matches!(
+            Dataset::new(&["x"], vec![vec![1.0], vec![2.0]], "y", vec![1.0]),
+            Err(DatasetError::LenMismatch {
+                inputs: 2,
+                outputs: 1
+            })
+        ));
+        assert!(matches!(
+            Dataset::new(&["x"], vec![vec![1.0], vec![2.0, 3.0]], "y", vec![1.0, 2.0]),
+            Err(DatasetError::RowLenMismatch {
+                row: 1,
+                expected: 1,
+                found: 2
+            })
+        ));
+        assert!(matches!(
+            Dataset::new(&["x"], vec![vec![1.0], vec![f64::NAN]], "y", vec![1.0, 2.0]),
+            Err(DatasetError::NonFiniteInput { row: 1, col: 0 })
+        ));
+        assert!(matches!(
+            Dataset::new(&["x"], vec![vec![1.0]], "y", vec![f64::INFINITY]),
+            Err(DatasetError::NonFiniteOutput { row: 0 })
+        ));
+        assert!(Dataset::new(&["x"], vec![vec![1.0]], "y", vec![2.0]).is_ok());
     }
 }
