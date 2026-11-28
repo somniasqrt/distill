@@ -88,7 +88,7 @@ let engine = Engine::new(config, dataset)?;
 - [x] Protected operators: division by zero, `ln(0)`, overflowing `exp`/`pow` etc. return finite values instead of `NaN`/`inf`
 - [x] Multivariable input
 - [x] Validated `Dataset` with error reporting and table-style `Display`
-- [x] MSE fitness evaluation, node count as complexity
+- [x] MSE, MAE, LogAbsErr, Rsquarred fitness evaluation, node count as complexity
 - [x] Validated `Config` with defaults and seeded, reproducible RNG
 - [ ] Ramped half-and-half population initialization
 - [ ] Tournament selection and elitism
