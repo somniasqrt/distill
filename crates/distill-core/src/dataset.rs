@@ -60,6 +60,11 @@ impl Dataset {
             outputs,
         })
     }
+
+    #[inline]
+    pub fn vars_count(&self) -> usize {
+        self.names.len()
+    }
 }
 
 impl Display for Dataset {

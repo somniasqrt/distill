@@ -90,11 +90,11 @@ let engine = Engine::new(config, dataset)?;
 - [x] Validated `Dataset` with error reporting and table-style `Display`
 - [x] MSE, MAE, LogAbsErr, Rsquarred fitness evaluation, node count as complexity
 - [x] Validated `Config` with defaults and seeded, reproducible RNG
-- [ ] Ramped half-and-half population initialization
+- [x] Ramped half-and-half population initialization
 - [ ] Tournament selection and elitism
 - [ ] Subtree crossover and mutation
 - [ ] Main evolution loop with stopping criteria
-- [ ] Other fitness metrics (MAE, log error, R²); the config options already exist
+- [x] Other fitness metrics (MAE, log error, R²); the config options already exist
 - [ ] Parallel fitness evaluation with `rayon`
 - [ ] Pareto front over accuracy and complexity
 - [ ] Expression simplification

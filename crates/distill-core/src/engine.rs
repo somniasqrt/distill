@@ -68,13 +68,25 @@ impl Engine {
         config.validate()?;
         let seed = config.seed.unwrap_or_else(rand::random);
         config.seed = Some(seed);
+        let mut rng = StdRng::seed_from_u64(seed);
+        let population = Self::ramped_half_n_half(&config, &dataset, &mut rng);
         Ok(Engine {
             config,
             dataset,
-            rng: StdRng::seed_from_u64(seed),
-            population: Vec::new(),
+            rng,
+            population,
             generation: 0,
         })
+    }
+    fn ramped_half_n_half(config: &Config, dataset: &Dataset, rng: &mut StdRng) -> Vec<Individual> {
+        let depths = config.max_depth - 1;
+        let generator = TreeGenerator::new(config.ops.clone(), config.const_range.clone(), dataset.vars_count());
+        (0..config.population_size)
+            .map(|i| {
+                let depth = 2 + i % depths;
+                let method = if (i / depths) % 2 == 0 {TreeGenMethod::Full} else {TreeGenMethod::Grow};
+                Individual::new(generator.generate(rng, method, depth))
+            }).collect()
     }
 }
 
@@ -83,6 +95,14 @@ mod tests {
     use super::*;
     use crate::ast::{BinaryOp, Node};
 
+    #[test]
+    fn show_population() {
+        let engine = Engine::new(Config { population_size: 10, seed: Some(1), ..Default::default() }, linear_dataset()).unwrap();
+        for ind in &engine.population {
+            println!("{}  (depth {}, size {})", ind.node, ind.node.depth(), ind.complexity);
+        }
+    }
+    
     #[test]
     fn test_fitness_evaluate_exact() {
         let dataset = linear_dataset();

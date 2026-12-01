@@ -1,6 +1,6 @@
 use std::{error::Error, fmt::Display, ops::Range};
 
-use crate::ast::{BinaryOp, UnaryOp};
+use crate::ast::{BinaryOp, OperatorSet, UnaryOp};
 
 #[derive(Debug, Clone, Copy)]
 pub enum Fitness {
@@ -16,8 +16,7 @@ pub struct Config {
     pub population_size: usize,
     pub max_depth: usize,
     pub const_range: Range<f64>,
-    pub unary_ops: Vec<UnaryOp>,
-    pub binary_ops: Vec<BinaryOp>,
+    pub ops: OperatorSet,
     pub tournament_size: f64,
     pub elitism: f64,
     pub p_cross: f64,
@@ -34,7 +33,7 @@ impl Config {
         if !start.is_finite() || !end.is_finite() || start >= end {
             return Err(ConfigError::ConstRangeError { start, end });
         }
-        if self.unary_ops.is_empty() && self.binary_ops.is_empty() {
+        if self.ops.unary.is_empty() && self.ops.binary.is_empty() {
             return Err(ConfigError::NoOperators);
         }
         let pop = self.population_size;
@@ -80,8 +79,7 @@ impl Default for Config {
             population_size: 500,
             max_depth: 6,
             const_range: -10.0..10.0,
-            unary_ops: UnaryOp::ALL.to_vec(),
-            binary_ops: BinaryOp::ALL.to_vec(),
+            ops: OperatorSet::new(UnaryOp::ALL.to_vec(), BinaryOp::ALL.to_vec()),
             tournament_size: 0.01,
             elitism: 0.01,
             p_cross: 0.8,
@@ -187,8 +185,7 @@ mod tests {
         println!(
             "{}",
             bad(Config {
-                unary_ops: vec![],
-                binary_ops: vec![],
+                ops: OperatorSet::new(vec![], vec![]),
                 ..Default::default()
             })
         );

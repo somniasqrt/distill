@@ -4,9 +4,99 @@ use rand::{Rng, RngExt, rngs::StdRng};
 
 pub type NodePtr = Box<Node>;
 
-pub const GROW_OPERATOR_PROB: f64 = 0.7;
-pub const BINARY_OP_PROB: f64 = 0.7;
-pub const VAR_PROB: f64 = 0.5;
+pub const DEFAULT_OPERATOR_PROB: f64 = 0.7;
+pub const DEFAULT_BINARY_PROB: f64 = 0.7;
+pub const DEFAULT_VAR_PROB: f64 = 0.5;
+
+#[derive(Clone, Copy, Debug)]
+pub enum TreeGenMethod {
+    Grow,
+    Full,
+}
+
+pub struct TreeGenerator {
+    ops: OperatorSet,
+    const_range: Range<f64>,
+    vars_len: usize,
+    pub(crate) operator_prob: f64,
+    pub(crate) binary_prob: f64,
+    pub(crate) var_prob: f64,
+}
+
+impl TreeGenerator {
+    pub fn new(ops: OperatorSet, const_range: Range<f64>, vars_len: usize) -> Self {
+        Self {
+            ops,
+            const_range,
+            vars_len,
+            operator_prob: DEFAULT_OPERATOR_PROB,
+            binary_prob: DEFAULT_BINARY_PROB,
+            var_prob: DEFAULT_VAR_PROB,
+        }
+    }
+
+    pub fn generate(&self, rng: &mut StdRng, method: TreeGenMethod, max_depth: usize) -> Node {
+        self.subtree(rng, method, 1, max_depth)
+    }
+
+    fn subtree(
+        &self,
+        rng: &mut StdRng,
+        method: TreeGenMethod,
+        depth: usize,
+        max_depth: usize,
+    ) -> Node {
+        if depth >= max_depth {
+            return self.terminal(rng);
+        }
+        match method {
+            TreeGenMethod::Full => self.operator(rng, method, depth, max_depth),
+            TreeGenMethod::Grow => {
+                // the root is always an operator, deeper nodes only with operator_prob
+                if depth == 1 || rng.random_bool(self.operator_prob) {
+                    self.operator(rng, method, depth, max_depth)
+                } else {
+                    self.terminal(rng)
+                }
+            }
+        }
+    }
+
+    fn operator(
+        &self,
+        rng: &mut StdRng,
+        method: TreeGenMethod,
+        depth: usize,
+        max_depth: usize,
+    ) -> Node {
+        let binary = if self.ops.unary.is_empty() {
+            true
+        } else if self.ops.binary.is_empty() {
+            false
+        } else {
+            rng.random_bool(self.binary_prob)
+        };
+        if binary {
+            let op = self.ops.binary[rng.random_range(0..self.ops.binary.len())];
+            Node::binary(
+                op,
+                self.subtree(rng, method, depth + 1, max_depth),
+                self.subtree(rng, method, depth + 1, max_depth),
+            )
+        } else {
+            let op = self.ops.unary[rng.random_range(0..self.ops.unary.len())];
+            Node::unary(op, self.subtree(rng, method, depth + 1, max_depth))
+        }
+    }
+
+    fn terminal(&self, rng: &mut StdRng) -> Node {
+        if rng.random_bool(self.var_prob) {
+            Node::Var(rng.random_range(0..self.vars_len))
+        } else {
+            Node::Const(rng.random_range(self.const_range.clone()))
+        }
+    }
+}
 
 #[derive(Clone, Debug)]
 pub enum Node {
@@ -23,58 +113,6 @@ impl Node {
             Node::Const(val) => *val,
             Node::Unary(op, node) => op.evaluate(node.evaluate(vars)),
             Node::Binary(op, node, node1) => op.evaluate(node.evaluate(vars), node1.evaluate(vars)),
-        }
-    }
-
-    pub fn generate_random_tree(
-        generator: &mut TreeGenerator,
-        method: &TreeGenMethod,
-        current_depth: usize,
-    ) -> Node {
-        if current_depth >= generator.max_depth {
-            Self::generate_terminal(generator)
-        } else {
-            match method {
-                TreeGenMethod::Full => Self::generate_operator(generator, method, current_depth),
-                TreeGenMethod::Grow => {
-                    //70% operator, 30% terminal
-                    if current_depth == 1 || generator.rng.random_bool(GROW_OPERATOR_PROB) {
-                        Self::generate_operator(generator, method, current_depth)
-                    } else {
-                        Self::generate_terminal(generator)
-                    }
-                }
-            }
-        }
-    }
-
-    fn generate_operator(
-        generator: &mut TreeGenerator,
-        method: &TreeGenMethod,
-        current_depth: usize,
-    ) -> Node {
-        // 70% binary, 30% unary
-        if generator.rng.random_bool(BINARY_OP_PROB) {
-            let ops = &generator.ops.binary;
-            let op = ops[generator.rng.random_range(0..ops.len())];
-            Node::binary(
-                op,
-                Self::generate_random_tree(generator, method, current_depth + 1),
-                Self::generate_random_tree(generator, method, current_depth + 1),
-            )
-        } else {
-            let ops = &generator.ops.unary;
-            let op = ops[generator.rng.random_range(0..ops.len())];
-            Node::unary(
-                op,
-                Self::generate_random_tree(generator, method, current_depth + 1),
-            )
-        }
-    }
-    fn generate_terminal(generator: &mut TreeGenerator) -> Node {
-        match generator.rng.random_bool(VAR_PROB) {
-            true => Node::Var(generator.rng.random_range(0..generator.vars_len)),
-            false => Node::Const(generator.rng.random_range(generator.const_range.clone())),
         }
     }
 
@@ -313,23 +351,20 @@ impl BinaryOp {
     }
 }
 
+#[derive(Clone, Debug)]
 pub struct OperatorSet {
-    unary: Vec<UnaryOp>,
-    binary: Vec<BinaryOp>,
+    pub(crate) unary: Vec<UnaryOp>,
+    pub(crate) binary: Vec<BinaryOp>,
 }
 
-#[derive(Clone, Copy, Debug)]
-pub enum TreeGenMethod {
-    Grow,
-    Full,
-}
-
-pub struct TreeGenerator<'a> {
-    rng: &'a mut StdRng,
-    ops: &'a OperatorSet,
-    const_range: Range<f64>,
-    max_depth: usize,
-    vars_len: usize,
+impl OperatorSet {
+    pub fn new(unary: Vec<UnaryOp>, binary: Vec<BinaryOp>) -> Self {
+        Self { unary, binary }
+    }
+    
+    pub fn all() -> Self {
+        OperatorSet::new(UnaryOp::ALL.into(), BinaryOp::ALL.into())
+    }
 }
 
 #[cfg(test)]
@@ -371,48 +406,60 @@ mod tests {
         assert_eq!(result, expected, "evaluation of 2^v0 + x failed for v0=3.0");
     }
 
-    fn with_generator(max_depth: usize, f: impl FnOnce(&mut TreeGenerator)) {
-        let mut rng = StdRng::seed_from_u64(42);
-        let ops = OperatorSet {
-            unary: UnaryOp::ALL.to_vec(),
-            binary: BinaryOp::ALL.to_vec(),
-        };
-        let mut generator = TreeGenerator {
-            rng: &mut rng,
-            ops: &ops,
-            const_range: -10.0..10.0,
-            max_depth,
-            vars_len: 2,
-        };
-        f(&mut generator);
+    fn test_generator() -> (TreeGenerator, StdRng) {
+        let ops = OperatorSet::new(UnaryOp::ALL.to_vec(), BinaryOp::ALL.to_vec());
+        let generator = TreeGenerator::new(ops, -10.0..10.0, 2);
+        (generator, StdRng::seed_from_u64(42))
     }
 
     #[test]
     fn test_generate_full_tree() {
+        let (generator, mut rng) = test_generator();
         for max_depth in 1..=6 {
-            with_generator(max_depth, |generator| {
-                for _ in 0..50 {
-                    let tree = Node::generate_random_tree(generator, &TreeGenMethod::Full, 1);
-                    assert_eq!(tree.depth(), max_depth, "max_depth={max_depth}: {tree}");
-                }
-            });
+            for _ in 0..50 {
+                let tree = generator.generate(&mut rng, TreeGenMethod::Full, max_depth);
+                assert_eq!(tree.depth(), max_depth, "max_depth={max_depth}: {tree}");
+            }
         }
     }
 
     #[test]
     fn test_generate_grow_tree() {
+        let (generator, mut rng) = test_generator();
         for max_depth in 1..=6 {
-            with_generator(max_depth, |generator| {
-                for _ in 0..50 {
-                    let tree = Node::generate_random_tree(generator, &TreeGenMethod::Grow, 1);
-                    let min_depth = max_depth.min(2);
-                    assert!(
-                        (min_depth..=max_depth).contains(&tree.depth()),
-                        "max_depth={max_depth}: {tree}"
-                    );
-                }
-            });
+            for _ in 0..50 {
+                let tree = generator.generate(&mut rng, TreeGenMethod::Grow, max_depth);
+                let min_depth = max_depth.min(2);
+                assert!(
+                    (min_depth..=max_depth).contains(&tree.depth()),
+                    "max_depth={max_depth}: {tree}"
+                );
+            }
         }
+    }
+
+    #[test]
+    fn test_generate_one_sided_operator_set() {
+        // only binary or only unary operators must not panic on the empty set
+        let mut rng = StdRng::seed_from_u64(7);
+        for ops in [
+            OperatorSet::new(vec![], BinaryOp::ALL.to_vec()),
+            OperatorSet::new(UnaryOp::ALL.to_vec(), vec![]),
+        ] {
+            let generator = TreeGenerator::new(ops, -1.0..1.0, 1);
+            for _ in 0..50 {
+                generator.generate(&mut rng, TreeGenMethod::Full, 4);
+            }
+        }
+    }
+
+    #[test]
+    fn test_generate_respects_var_prob() {
+        // var_prob = 1.0 means every leaf is a variable
+        let (mut generator, mut rng) = test_generator();
+        generator.var_prob = 1.0;
+        let tree = generator.generate(&mut rng, TreeGenMethod::Full, 1);
+        assert!(matches!(tree, Node::Var(_)), "{tree}");
     }
 
     #[test]
