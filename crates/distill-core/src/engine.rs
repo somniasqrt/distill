@@ -1,9 +1,10 @@
 use rand::SeedableRng;
 use rand::rngs::StdRng;
+use rayon::iter::{IntoParallelRefMutIterator, ParallelIterator};
 
+use crate::ast::*;
 use crate::config::{Config, ConfigError, Fitness};
 use crate::dataset::Dataset;
-use crate::{ast::*};
 
 #[derive(Clone, Debug)]
 pub struct Individual {
@@ -78,16 +79,97 @@ impl Engine {
             generation: 0,
         })
     }
+
+    pub fn step(&mut self) {
+        // evaluate population
+        // stats
+        // update_pareto
+        // is done?
+        // next_population
+        // gen += 1
+        todo!()
+    }
+
+    pub fn evaluate_population(&mut self) {
+        self.population
+            .par_iter_mut()
+            .for_each(|ind| ind.evaluate_fitness(&self.dataset, &self.config.fitness));
+    }
+
     fn ramped_half_n_half(config: &Config, dataset: &Dataset, rng: &mut StdRng) -> Vec<Individual> {
         let depths = config.max_depth - 1;
-        let generator = TreeGenerator::new(config.ops.clone(), config.const_range.clone(), dataset.vars_count());
+        let generator = TreeGenerator::new(
+            config.ops.clone(),
+            config.const_range.clone(),
+            dataset.vars_count(),
+        );
         (0..config.population_size)
             .map(|i| {
                 let depth = 2 + i % depths;
-                let method = if (i / depths) % 2 == 0 {TreeGenMethod::Full} else {TreeGenMethod::Grow};
+                let method = if (i / depths) % 2 == 0 {
+                    TreeGenMethod::Full
+                } else {
+                    TreeGenMethod::Grow
+                };
                 Individual::new(generator.generate(rng, method, depth))
-            }).collect()
+            })
+            .collect()
     }
+
+    fn best(&self) -> &Individual {
+        self.population
+            .iter()
+            .min_by(|current, next| {
+                current
+                    .fitness
+                    .total_cmp(&next.fitness)
+                    .then(current.complexity.cmp(&next.complexity))
+            })
+            .expect("population is never empty")
+    }
+
+    pub fn report(&self) -> Report {
+        let generation = self.generation;
+        let done = self.is_done();
+        let best = self.best();
+        let best_fitness = best.fitness;
+        let population_finite_fitnesses = self
+            .population
+            .iter()
+            .map(|i| i.fitness)
+            .filter(|f| f.is_finite())
+            .collect::<Vec<f64>>();
+        let mean_fitness = if population_finite_fitnesses.is_empty() {
+            f64::INFINITY
+        } else {
+            population_finite_fitnesses.iter().sum::<f64>()
+                / population_finite_fitnesses.len() as f64
+        };
+        let best_complexity = best.complexity;
+        let best_ind = best.node.to_string();
+        Report {
+            generation,
+            done,
+            best_fitness,
+            mean_fitness,
+            best_complexity,
+            best_ind,
+        }
+    }
+
+    fn is_done(&self) -> bool {
+        self.generation >= self.config.max_generations
+            || self.best().fitness <= self.config.target_fitness
+    }
+}
+
+pub struct Report {
+    pub generation: usize,
+    pub done: bool, // true -> done, false -> running
+    pub best_fitness: f64,
+    pub mean_fitness: f64,
+    pub best_complexity: usize,
+    pub best_ind: String,
 }
 
 #[cfg(test)]
@@ -97,12 +179,27 @@ mod tests {
 
     #[test]
     fn show_population() {
-        let engine = Engine::new(Config { population_size: 10, seed: Some(1), ..Default::default() }, linear_dataset()).unwrap();
+        let mut engine = Engine::new(
+            Config {
+                population_size: 10,
+                seed: Some(1),
+                ..Default::default()
+            },
+            linear_dataset(),
+        )
+        .unwrap();
+        engine.evaluate_population();
         for ind in &engine.population {
-            println!("{}  (depth {}, size {})", ind.node, ind.node.depth(), ind.complexity);
+            println!(
+                "{:>12.4}  {}  (depth {}, size {})",
+                ind.fitness,
+                ind.node,
+                ind.node.depth(),
+                ind.complexity
+            );
         }
     }
-    
+
     #[test]
     fn test_fitness_evaluate_exact() {
         let dataset = linear_dataset();
@@ -135,7 +232,7 @@ mod tests {
             ind.fitness
         );
     }
-    
+
     const ALL_FITNESS: [Fitness; 4] = [
         Fitness::Mse,
         Fitness::Mae,

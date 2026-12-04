@@ -66,6 +66,7 @@ impl Config {
     pub fn elite_count(&self) -> usize {
         (self.elitism * self.population_size as f64).ceil().max(1.0) as usize
     }
+
     pub fn tournament_k(&self) -> usize {
         (self.tournament_size * self.population_size as f64)
             .ceil()

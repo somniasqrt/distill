@@ -94,7 +94,7 @@ let engine = Engine::new(config, dataset)?;
 - [ ] Tournament selection and elitism
 - [ ] Subtree crossover and mutation
 - [ ] Main evolution loop with stopping criteria
-- [x] Other fitness metrics (MAE, log error, R²); the config options already exist
+- [x] Other fitness metrics (MAE, log error, R²)
 - [ ] Parallel fitness evaluation with `rayon`
 - [ ] Pareto front over accuracy and complexity
 - [ ] Expression simplification

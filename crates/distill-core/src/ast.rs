@@ -361,7 +361,7 @@ impl OperatorSet {
     pub fn new(unary: Vec<UnaryOp>, binary: Vec<BinaryOp>) -> Self {
         Self { unary, binary }
     }
-    
+
     pub fn all() -> Self {
         OperatorSet::new(UnaryOp::ALL.into(), BinaryOp::ALL.into())
     }
