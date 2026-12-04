@@ -1,4 +1,4 @@
-use rand::SeedableRng;
+use rand::{RngExt, SeedableRng};
 use rand::rngs::StdRng;
 use rayon::iter::{IntoParallelRefMutIterator, ParallelIterator};
 
@@ -80,20 +80,44 @@ impl Engine {
         })
     }
 
-    pub fn step(&mut self) {
-        // evaluate population
-        // stats
-        // update_pareto
-        // is done?
-        // next_population
-        // gen += 1
-        todo!()
+    pub fn step(&mut self) -> Report {
+        self.evaluate_population();
+        let report = self.report();
+        if report.done {
+            return report;
+        }
+        self.next_population();
+        self.generation += 1;
+        report
     }
 
     pub fn evaluate_population(&mut self) {
         self.population
             .par_iter_mut()
             .for_each(|ind| ind.evaluate_fitness(&self.dataset, &self.config.fitness));
+    }
+
+    fn next_population(&mut self) {
+        self.population.sort_by(compare);
+        let n = self.population.len();
+        let e = self.config.elite_count();
+        let k = self.config.tournament_k();
+        let n_vars = self.dataset.vars_count();
+        let elite = self.population[..e].to_vec();
+        let mut next = elite;
+        for _ in 0..(n-e) {
+            let mut chosen_k: Vec<usize> = vec![];
+            for _ in 0..k {
+                chosen_k.push(self.rng.random_range(0..n));
+            }
+            let idx = chosen_k.into_iter().min().expect("there is a minimum lmao");
+            let mut chosen = self.population[idx].clone();
+            if self.rng.random_bool(self.config.p_mut) {
+                mutate(&mut chosen.node, &self.config.ops, n_vars, &mut self.rng);
+            }
+            next.push(chosen);
+        }
+        self.population = next;
     }
 
     fn ramped_half_n_half(config: &Config, dataset: &Dataset, rng: &mut StdRng) -> Vec<Individual> {
@@ -106,7 +130,7 @@ impl Engine {
         (0..config.population_size)
             .map(|i| {
                 let depth = 2 + i % depths;
-                let method = if (i / depths) % 2 == 0 {
+                let method = if (i / depths).is_multiple_of(2) {
                     TreeGenMethod::Full
                 } else {
                     TreeGenMethod::Grow
@@ -119,11 +143,8 @@ impl Engine {
     fn best(&self) -> &Individual {
         self.population
             .iter()
-            .min_by(|current, next| {
-                current
-                    .fitness
-                    .total_cmp(&next.fitness)
-                    .then(current.complexity.cmp(&next.complexity))
+            .min_by(|a, b| {
+                compare(a, b)
             })
             .expect("population is never empty")
     }
@@ -161,6 +182,20 @@ impl Engine {
         self.generation >= self.config.max_generations
             || self.best().fitness <= self.config.target_fitness
     }
+}
+fn mutate(node: &mut Node, ops: &OperatorSet, n_vars: usize, rng: &mut StdRng) {
+    let i = rng.random_range(0..node.count());
+    let target = node.get_subtree_mut(i);
+    match target {
+        Node::Var(v) => *v = rng.random_range(0..n_vars),
+        Node::Const(c) => *c += *c * rng.random_range(-1.0..1.0),
+        Node::Unary(unary_op, _) => *unary_op = ops.unary[rng.random_range(0..ops.unary.len())],
+        Node::Binary(binary_op, _, _) => *binary_op = ops.binary[rng.random_range(0..ops.binary.len())],
+    }
+}
+
+fn compare(a: &Individual, b: &Individual) -> std::cmp::Ordering {
+    a.fitness.total_cmp(&b.fitness).then(a.complexity.cmp(&b.complexity))
 }
 
 pub struct Report {
@@ -311,6 +346,60 @@ mod tests {
             );
             let far = Node::Var(0);
             assert!(fitness_of(close, fit) < fitness_of(far, fit), "{fit:?}");
+        }
+    }
+
+    /// y = x^2 + 1 on x = -2.0, -1.5, ..., 2.0
+    fn quadratic_dataset() -> Dataset {
+        let xs: Vec<f64> = (0..9).map(|i| -2.0 + 0.5 * i as f64).collect();
+        Dataset::new(
+            &["x"],
+            xs.iter().map(|&x| vec![x]).collect(),
+            "y",
+            xs.iter().map(|&x| x * x + 1.0).collect(),
+        )
+        .expect("valid dataset")
+    }
+
+    #[test]
+    fn test_evolution_best_never_gets_worse() {
+        // elitism carries the best individual over unchanged,
+        // so the best fitness must never increase between generations
+        let mut engine = Engine::new(
+            Config {
+                population_size: 200,
+                max_generations: 50,
+                seed: Some(42),
+                ..Default::default()
+            },
+            quadratic_dataset(),
+        )
+        .unwrap();
+
+        let mut prev = f64::INFINITY;
+        loop {
+            let report = engine.step();
+            if report.generation % 5 == 0 || report.done {
+                println!(
+                    "gen {:>3}  best {:>10.5}  mean {:>12.3}  size {:>2}  {}",
+                    report.generation,
+                    report.best_fitness,
+                    report.mean_fitness,
+                    report.best_complexity,
+                    report.best_ind
+                );
+            }
+            assert!(
+                report.best_fitness <= prev,
+                "generation {} best got worse, {} -> {}",
+                report.generation,
+                prev,
+                report.best_fitness
+            );
+            prev = report.best_fitness;
+            if report.done {
+                break;
+            }
         }
     }
 }
