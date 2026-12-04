@@ -1,3 +1,5 @@
+use std::iter::repeat_with;
+
 use rand::{RngExt, SeedableRng};
 use rand::rngs::StdRng;
 use rayon::iter::{IntoParallelRefMutIterator, ParallelIterator};
@@ -105,18 +107,15 @@ impl Engine {
         let n_vars = self.dataset.vars_count();
         let elite = self.population[..e].to_vec();
         let mut next = elite;
-        for _ in 0..(n-e) {
-            let mut chosen_k: Vec<usize> = vec![];
-            for _ in 0..k {
-                chosen_k.push(self.rng.random_range(0..n));
-            }
-            let idx = chosen_k.into_iter().min().expect("there is a minimum lmao");
+        
+        next.extend((0..(n-e)).map(|_| {
+            let idx = (0..k).map(|_| self.rng.random_range(0..n)).min().expect("there is minimum lmao");
             let mut chosen = self.population[idx].clone();
             if self.rng.random_bool(self.config.p_mut) {
                 mutate(&mut chosen.node, &self.config.ops, n_vars, &mut self.rng);
             }
-            next.push(chosen);
-        }
+            chosen
+        }));
         self.population = next;
     }
 
