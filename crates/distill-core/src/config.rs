@@ -25,6 +25,7 @@ pub struct Config {
     pub target_fitness: f64,
     pub fitness: Fitness,
     pub seed: Option<u64>,
+    pub top_n: usize,
 }
 
 impl Config {
@@ -89,6 +90,7 @@ impl Default for Config {
             target_fitness: 1e-6,
             fitness: Fitness::Mse,
             seed: None,
+            top_n: 5,
         }
     }
 }

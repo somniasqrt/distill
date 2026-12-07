@@ -1,7 +1,7 @@
-use std::iter::repeat_with;
+use std::collections::HashSet;
 
-use rand::{RngExt, SeedableRng};
 use rand::rngs::StdRng;
+use rand::{RngExt, SeedableRng};
 use rayon::iter::{IntoParallelRefMutIterator, ParallelIterator};
 
 use crate::ast::*;
@@ -107,9 +107,12 @@ impl Engine {
         let n_vars = self.dataset.vars_count();
         let elite = self.population[..e].to_vec();
         let mut next = elite;
-        
-        next.extend((0..(n-e)).map(|_| {
-            let idx = (0..k).map(|_| self.rng.random_range(0..n)).min().expect("there is minimum lmao");
+
+        next.extend((0..(n - e)).map(|_| {
+            let idx = (0..k)
+                .map(|_| self.rng.random_range(0..n))
+                .min()
+                .expect("there is minimum lmao");
             let mut chosen = self.population[idx].clone();
             if self.rng.random_bool(self.config.p_mut) {
                 mutate(&mut chosen.node, &self.config.ops, n_vars, &mut self.rng);
@@ -142,9 +145,7 @@ impl Engine {
     fn best(&self) -> &Individual {
         self.population
             .iter()
-            .min_by(|a, b| {
-                compare(a, b)
-            })
+            .min_by(|a, b| compare(a, b))
             .expect("population is never empty")
     }
 
@@ -167,6 +168,7 @@ impl Engine {
         };
         let best_complexity = best.complexity;
         let best_ind = best.node.to_string();
+        let top = self.top_models(self.config.top_n);
         Report {
             generation,
             done,
@@ -174,7 +176,28 @@ impl Engine {
             mean_fitness,
             best_complexity,
             best_ind,
+            top,
         }
+    }
+
+    fn top_models(&self, n: usize) -> Vec<Model> {
+        let mut sorted: Vec<&Individual> = self
+            .population
+            .iter()
+            .filter(|i| i.fitness.is_finite())
+            .collect();
+        sorted.sort_by(|a, b| compare(a, b));
+        let mut seen = HashSet::new();
+        sorted
+            .into_iter()
+            .filter(|i| seen.insert(i.node.to_string()))
+            .take(n)
+            .map(|i| Model {
+                node: i.node.clone(),
+                fitness: i.fitness,
+                complexity: i.complexity,
+            })
+            .collect()
     }
 
     fn is_done(&self) -> bool {
@@ -189,12 +212,16 @@ fn mutate(node: &mut Node, ops: &OperatorSet, n_vars: usize, rng: &mut StdRng) {
         Node::Var(v) => *v = rng.random_range(0..n_vars),
         Node::Const(c) => *c += *c * rng.random_range(-1.0..1.0),
         Node::Unary(unary_op, _) => *unary_op = ops.unary[rng.random_range(0..ops.unary.len())],
-        Node::Binary(binary_op, _, _) => *binary_op = ops.binary[rng.random_range(0..ops.binary.len())],
+        Node::Binary(binary_op, _, _) => {
+            *binary_op = ops.binary[rng.random_range(0..ops.binary.len())]
+        }
     }
 }
 
 fn compare(a: &Individual, b: &Individual) -> std::cmp::Ordering {
-    a.fitness.total_cmp(&b.fitness).then(a.complexity.cmp(&b.complexity))
+    a.fitness
+        .total_cmp(&b.fitness)
+        .then(a.complexity.cmp(&b.complexity))
 }
 
 pub struct Report {
@@ -204,6 +231,14 @@ pub struct Report {
     pub mean_fitness: f64,
     pub best_complexity: usize,
     pub best_ind: String,
+    pub top: Vec<Model>,
+}
+
+#[derive(Clone, Debug)]
+pub struct Model {
+    pub node: Node,
+    pub fitness: f64,
+    pub complexity: usize,
 }
 
 #[cfg(test)]
@@ -346,6 +381,29 @@ mod tests {
             let far = Node::Var(0);
             assert!(fitness_of(close, fit) < fitness_of(far, fit), "{fit:?}");
         }
+    }
+
+    #[test]
+    fn test_report_top_models() {
+        let mut engine = Engine::new(
+            Config {
+                population_size: 100,
+                seed: Some(7),
+                top_n: 5,
+                ..Default::default()
+            },
+            linear_dataset(),
+        )
+        .unwrap();
+        let report = engine.step();
+        let top = &report.top;
+        assert!(top.len() <= 5);
+        assert_eq!(top[0].fitness, report.best_fitness);
+        for pair in top.windows(2) {
+            assert!(pair[0].fitness <= pair[1].fitness);
+        }
+        let formulas: HashSet<String> = top.iter().map(|m| m.node.to_string()).collect();
+        assert_eq!(formulas.len(), top.len());
     }
 
     /// y = x^2 + 1 on x = -2.0, -1.5, ..., 2.0
