@@ -62,6 +62,7 @@ pub struct Engine {
     config: Config,
     dataset: Dataset,
     rng: StdRng,
+    generator: TreeGenerator,
     population: Vec<Individual>,
     generation: usize,
 }
@@ -72,11 +73,17 @@ impl Engine {
         let seed = config.seed.unwrap_or_else(rand::random);
         config.seed = Some(seed);
         let mut rng = StdRng::seed_from_u64(seed);
-        let population = Self::ramped_half_n_half(&config, &dataset, &mut rng);
+        let generator = TreeGenerator::new(
+            config.ops.clone(),
+            config.const_range.clone(),
+            dataset.vars_count(),
+        );
+        let population = Self::ramped_half_n_half(&config, &generator, &mut rng);
         Ok(Engine {
             config,
             dataset,
             rng,
+            generator,
             population,
             generation: 0,
         })
@@ -108,27 +115,33 @@ impl Engine {
         let elite = self.population[..e].to_vec();
         let mut next = elite;
 
+        let max_depth = self.config.max_depth;
+
         next.extend((0..(n - e)).map(|_| {
-            let idx = (0..k)
-                .map(|_| self.rng.random_range(0..n))
-                .min()
-                .expect("there is minimum lmao");
+            let idx = tournament(&mut self.rng, n, k);
             let mut chosen = self.population[idx].clone();
-            if self.rng.random_bool(self.config.p_mut) {
-                mutate(&mut chosen.node, &self.config.ops, n_vars, &mut self.rng);
+            if self.rng.random_bool(self.config.p_cross) {
+                let donor = &self.population[tournament(&mut self.rng, n, k)].node;
+                crossover(&mut chosen.node, donor, max_depth, &mut self.rng);
             }
-            chosen
+            if self.rng.random_bool(self.config.p_mut) {
+                if self.rng.random_bool(0.5) {
+                    mutate(&mut chosen.node, &self.config.ops, n_vars, &mut self.rng);
+                } else {
+                    subtree_mutate(&mut chosen.node, &self.generator, max_depth, &mut self.rng);
+                }
+            }
+            Individual::new(chosen.node)
         }));
         self.population = next;
     }
 
-    fn ramped_half_n_half(config: &Config, dataset: &Dataset, rng: &mut StdRng) -> Vec<Individual> {
+    fn ramped_half_n_half(
+        config: &Config,
+        generator: &TreeGenerator,
+        rng: &mut StdRng,
+    ) -> Vec<Individual> {
         let depths = config.max_depth - 1;
-        let generator = TreeGenerator::new(
-            config.ops.clone(),
-            config.const_range.clone(),
-            dataset.vars_count(),
-        );
         (0..config.population_size)
             .map(|i| {
                 let depth = 2 + i % depths;
@@ -201,7 +214,7 @@ impl Engine {
     }
 
     fn is_done(&self) -> bool {
-        self.generation >= self.config.max_generations
+        self.config.max_generations.is_some_and(|m| self.generation >= m)
             || self.best().fitness <= self.config.target_fitness
     }
 }
@@ -215,6 +228,34 @@ fn mutate(node: &mut Node, ops: &OperatorSet, n_vars: usize, rng: &mut StdRng) {
         Node::Binary(binary_op, _, _) => {
             *binary_op = ops.binary[rng.random_range(0..ops.binary.len())]
         }
+    }
+}
+
+fn tournament(rng: &mut StdRng, n: usize, k: usize) -> usize {
+    (0..k)
+        .map(|_| rng.random_range(0..n))
+        .min()
+        .expect("k >= 2")
+}
+
+fn crossover(child: &mut Node, donor: &Node, max_depth: usize, rng: &mut StdRng) {
+    let i = rng.random_range(0..child.count());
+    let j = rng.random_range(0..donor.count());
+    let mut candidate = child.clone();
+    candidate.replace_subtree(i, donor.get_subtree(j).clone());
+    if candidate.depth() <= max_depth {
+        *child = candidate;
+    }
+}
+
+fn subtree_mutate(node: &mut Node, generator: &TreeGenerator, max_depth: usize, rng: &mut StdRng) {
+    let i = rng.random_range(0..node.count());
+    let depth = rng.random_range(1..=3);
+    let fresh = generator.generate(rng, TreeGenMethod::Grow, depth);
+    let mut candidate = node.clone();
+    candidate.replace_subtree(i, fresh);
+    if candidate.depth() <= max_depth {
+        *node = candidate;
     }
 }
 
@@ -425,7 +466,7 @@ mod tests {
         let mut engine = Engine::new(
             Config {
                 population_size: 200,
-                max_generations: 50,
+                max_generations: Some(50),
                 seed: Some(42),
                 ..Default::default()
             },

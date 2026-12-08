@@ -21,7 +21,7 @@ pub struct Config {
     pub elitism: f64,
     pub p_cross: f64,
     pub p_mut: f64,
-    pub max_generations: usize,
+    pub max_generations: Option<usize>,
     pub target_fitness: f64,
     pub fitness: Fitness,
     pub seed: Option<u64>,
@@ -45,7 +45,7 @@ impl Config {
         if depth < 2 {
             return Err(ConfigError::LowDepth { depth });
         }
-        if self.max_generations == 0 {
+        if self.max_generations == Some(0) {
             return Err(ConfigError::NoGenerations);
         }
         let target = self.target_fitness;
@@ -86,7 +86,7 @@ impl Default for Config {
             elitism: 0.01,
             p_cross: 0.8,
             p_mut: 0.15,
-            max_generations: 500,
+            max_generations: Some(500),
             target_fitness: 1e-6,
             fitness: Fitness::Mse,
             seed: None,
@@ -160,7 +160,7 @@ mod tests {
         println!(
             "{}",
             bad(Config {
-                max_generations: 0,
+                max_generations: Some(0),
                 ..Default::default()
             })
         );
