@@ -1,5 +1,3 @@
-use std::collections::HashSet;
-
 use rand::rngs::StdRng;
 use rand::{RngExt, SeedableRng};
 use rayon::iter::{IntoParallelRefMutIterator, ParallelIterator};
@@ -17,6 +15,7 @@ pub struct Individual {
 
 impl Individual {
     pub fn new(node: Node) -> Self {
+        let node = simplify(node);
         let complexity = node.count();
         Self {
             node,
@@ -25,36 +24,40 @@ impl Individual {
         }
     }
     pub fn evaluate_fitness(&mut self, dataset: &Dataset, fit: &Fitness) {
-        let n = dataset.outputs.len() as f64;
-        let errs = dataset
-            .inputs
-            .iter()
-            .zip(dataset.outputs.iter())
-            .map(|(i, o)| self.node.evaluate(i) - o)
-            .collect::<Vec<f64>>();
-        let mean_of = |f: fn(f64) -> f64| errs.iter().map(|&e| f(e)).sum::<f64>() / n;
-        let score = match fit {
-            Fitness::Mse => mean_of(|e| e * e),
-            Fitness::Mae => mean_of(|e| e.abs()),
-            Fitness::LogAbsErr => mean_of(|e| (1.0 + e.abs()).ln()),
-            Fitness::RSquared => {
-                let mean_y = dataset.outputs.iter().sum::<f64>() / n;
-                let ss_tot = dataset
-                    .outputs
-                    .iter()
-                    .map(|o| {
-                        let e = o - mean_y;
-                        e * e
-                    })
-                    .sum::<f64>();
-                (n * mean_of(|e| e * e)) / ss_tot
-            }
-        };
-        self.fitness = if score.is_finite() {
-            score
-        } else {
-            f64::INFINITY
-        };
+        self.fitness = fitness_of(&self.node, dataset, fit);
+    }
+}
+
+fn fitness_of(node: &Node, dataset: &Dataset, fit: &Fitness) -> f64 {
+    let n = dataset.outputs.len() as f64;
+    let errs = dataset
+        .inputs
+        .iter()
+        .zip(dataset.outputs.iter())
+        .map(|(i, o)| node.evaluate(i) - o)
+        .collect::<Vec<f64>>();
+    let mean_of = |f: fn(f64) -> f64| errs.iter().map(|&e| f(e)).sum::<f64>() / n;
+    let score = match fit {
+        Fitness::Mse => mean_of(|e| e * e),
+        Fitness::Mae => mean_of(|e| e.abs()),
+        Fitness::LogAbsErr => mean_of(|e| (1.0 + e.abs()).ln()),
+        Fitness::RSquared => {
+            let mean_y = dataset.outputs.iter().sum::<f64>() / n;
+            let ss_tot = dataset
+                .outputs
+                .iter()
+                .map(|o| {
+                    let e = o - mean_y;
+                    e * e
+                })
+                .sum::<f64>();
+            (n * mean_of(|e| e * e)) / ss_tot
+        }
+    };
+    if score.is_finite() {
+        score
+    } else {
+        f64::INFINITY
     }
 }
 
@@ -89,8 +92,13 @@ impl Engine {
         })
     }
 
+    pub fn seed(&self) -> u64 {
+        self.config.seed.expect("seed is set in Engine::new")
+    }
+
     pub fn step(&mut self) -> Report {
         self.evaluate_population();
+        self.optimize_population();
         let report = self.report();
         if report.done {
             return report;
@@ -106,14 +114,33 @@ impl Engine {
             .for_each(|ind| ind.evaluate_fitness(&self.dataset, &self.config.fitness));
     }
 
+    fn optimize_population(&mut self) {
+        let steps = self.config.const_opt_steps;
+        if steps == 0 {
+            return;
+        }
+        let dataset = &self.dataset;
+        let fit = &self.config.fitness;
+        self.population.par_iter_mut().for_each(|ind| {
+            ind.fitness = optimize_constants(&mut ind.node, dataset, fit, steps);
+        });
+    }
+
     fn next_population(&mut self) {
         self.population.sort_by(compare);
         let n = self.population.len();
         let e = self.config.elite_count();
-        let k = self.config.tournament_k();
+        let k = self.config.tournament_size;
         let n_vars = self.dataset.vars_count();
-        let elite = self.population[..e].to_vec();
-        let mut next = elite;
+        let mut keep: Vec<usize> = (0..e).collect();
+        keep.extend(
+            front_indices(&self.population)
+                .into_iter()
+                .filter(|&i| i >= e),
+        );
+        let mut next: Vec<Individual> = keep.iter().map(|&i| self.population[i].clone()).collect();
+        let e = next.len().min(n);
+        next.truncate(e);
 
         let max_depth = self.config.max_depth;
 
@@ -181,7 +208,19 @@ impl Engine {
         };
         let best_complexity = best.complexity;
         let best_ind = best.node.to_string();
-        let top = self.top_models(self.config.top_n);
+        let front: Vec<Model> = front_indices(&self.population)
+            .into_iter()
+            .map(|i| {
+                let ind = &self.population[i];
+                Model {
+                    node: ind.node.clone(),
+                    fitness: ind.fitness,
+                    complexity: ind.complexity,
+                }
+            })
+            .collect();
+        let points: Vec<(usize, f64)> = front.iter().map(|m| (m.complexity, m.fitness)).collect();
+        let knee = knee_index(&points);
         Report {
             generation,
             done,
@@ -189,32 +228,15 @@ impl Engine {
             mean_fitness,
             best_complexity,
             best_ind,
-            top,
+            front,
+            knee,
         }
     }
 
-    fn top_models(&self, n: usize) -> Vec<Model> {
-        let mut sorted: Vec<&Individual> = self
-            .population
-            .iter()
-            .filter(|i| i.fitness.is_finite())
-            .collect();
-        sorted.sort_by(|a, b| compare(a, b));
-        let mut seen = HashSet::new();
-        sorted
-            .into_iter()
-            .filter(|i| seen.insert(i.node.to_string()))
-            .take(n)
-            .map(|i| Model {
-                node: i.node.clone(),
-                fitness: i.fitness,
-                complexity: i.complexity,
-            })
-            .collect()
-    }
-
     fn is_done(&self) -> bool {
-        self.config.max_generations.is_some_and(|m| self.generation >= m)
+        self.config
+            .max_generations
+            .is_some_and(|m| self.generation >= m)
             || self.best().fitness <= self.config.target_fitness
     }
 }
@@ -272,7 +294,8 @@ pub struct Report {
     pub mean_fitness: f64,
     pub best_complexity: usize,
     pub best_ind: String,
-    pub top: Vec<Model>,
+    pub front: Vec<Model>,
+    pub knee: usize,
 }
 
 #[derive(Clone, Debug)]
@@ -280,6 +303,170 @@ pub struct Model {
     pub node: Node,
     pub fitness: f64,
     pub complexity: usize,
+}
+
+fn front_indices(population: &[Individual]) -> Vec<usize> {
+    let mut order: Vec<usize> = (0..population.len())
+        .filter(|&i| population[i].fitness.is_finite())
+        .collect();
+    order.sort_by(|&a, &b| {
+        let (a, b) = (&population[a], &population[b]);
+        a.complexity
+            .cmp(&b.complexity)
+            .then(a.fitness.total_cmp(&b.fitness))
+    });
+
+    let mut best = f64::INFINITY;
+    let mut front = Vec::new();
+    for i in order {
+        if population[i].fitness < best {
+            best = population[i].fitness;
+            front.push(i);
+        }
+    }
+    front
+}
+
+fn knee_index(front: &[(usize, f64)]) -> usize {
+    let mut best = front.len().saturating_sub(1);
+    let mut best_score = f64::NEG_INFINITY;
+    for i in 1..front.len() {
+        let (prev_complexity, prev_fitness) = front[i - 1];
+        if prev_complexity <= 1 {
+            continue;
+        }
+        let (complexity, fitness) = front[i];
+        let gain = prev_fitness.max(f64::MIN_POSITIVE).ln() - fitness.max(f64::MIN_POSITIVE).ln();
+        let score = gain / (complexity - prev_complexity) as f64;
+        if score > best_score {
+            best_score = score;
+            best = i;
+        }
+    }
+    best
+}
+
+fn collect_constants(node: &Node, out: &mut Vec<f64>) {
+    match node {
+        Node::Var(_) => {}
+        Node::Const(c) => out.push(*c),
+        Node::Unary(_, a) => collect_constants(a, out),
+        Node::Binary(_, a, b) => {
+            collect_constants(a, out);
+            collect_constants(b, out);
+        }
+    }
+}
+
+fn write_constants(node: &mut Node, values: &mut impl Iterator<Item = f64>) {
+    match node {
+        Node::Var(_) => {}
+        Node::Const(c) => *c = values.next().expect("same number of constants"),
+        Node::Unary(_, a) => write_constants(a, values),
+        Node::Binary(_, a, b) => {
+            write_constants(a, values);
+            write_constants(b, values);
+        }
+    }
+}
+
+fn optimize_constants(node: &mut Node, dataset: &Dataset, fit: &Fitness, steps: usize) -> f64 {
+    let mut c = Vec::new();
+    collect_constants(node, &mut c);
+    let mut work = node.clone();
+    let mut loss_at = |values: &[f64]| {
+        write_constants(&mut work, &mut values.iter().copied());
+        fitness_of(&work, dataset, fit)
+    };
+
+    let mut loss = loss_at(&c);
+    if c.is_empty() || !loss.is_finite() {
+        return loss;
+    }
+
+    let mut step = 1.0;
+    for _ in 0..steps {
+        let grad: Vec<f64> = (0..c.len())
+            .map(|j| {
+                let h = 1e-6 * (1.0 + c[j].abs());
+                let mut shifted = c.clone();
+                shifted[j] += h;
+                (loss_at(&shifted) - loss) / h
+            })
+            .collect();
+        let norm = grad.iter().map(|g| g * g).sum::<f64>().sqrt();
+        if !norm.is_finite() || norm == 0.0 {
+            break;
+        }
+
+        let mut improved = false;
+        for _ in 0..20 {
+            let trial: Vec<f64> = c
+                .iter()
+                .zip(&grad)
+                .map(|(ci, gi)| ci - step * gi / norm)
+                .collect();
+            let trial_loss = loss_at(&trial);
+            if trial_loss < loss {
+                c = trial;
+                loss = trial_loss;
+                step *= 1.5;
+                improved = true;
+                break;
+            }
+            step *= 0.5;
+        }
+        if !improved {
+            break;
+        }
+    }
+
+    write_constants(node, &mut c.into_iter());
+    loss
+}
+
+fn simplify(node: Node) -> Node {
+    match node {
+        Node::Var(_) | Node::Const(_) => node,
+        Node::Unary(op, a) => {
+            let a = simplify(*a);
+            if let Node::Const(c) = a {
+                return Node::Const(op.evaluate(c));
+            }
+            if op == UnaryOp::Neg
+                && let Node::Unary(UnaryOp::Neg, inner) = a
+            {
+                return *inner;
+            }
+            Node::unary(op, a)
+        }
+        Node::Binary(op, a, b) => {
+            let a = simplify(*a);
+            let b = simplify(*b);
+            if let (Node::Const(x), Node::Const(y)) = (&a, &b) {
+                return Node::Const(op.evaluate(*x, *y));
+            }
+            match op {
+                BinaryOp::Add if is(&a, 0.0) => b,
+                BinaryOp::Add if is(&b, 0.0) => a,
+                BinaryOp::Sub if is(&b, 0.0) => a,
+                BinaryOp::Sub if a == b => Node::Const(0.0),
+                BinaryOp::Mul if is(&a, 0.0) || is(&b, 0.0) => Node::Const(0.0),
+                BinaryOp::Mul if is(&a, 1.0) => b,
+                BinaryOp::Mul if is(&b, 1.0) => a,
+                BinaryOp::Div if is(&b, 1.0) => a,
+                BinaryOp::Div if is(&a, 0.0) => Node::Const(0.0),
+                BinaryOp::Div if a == b => Node::Const(1.0),
+                BinaryOp::Pow if is(&b, 1.0) => a,
+                BinaryOp::Pow if is(&b, 0.0) => Node::Const(1.0),
+                _ => Node::binary(op, a, b),
+            }
+        }
+    }
+}
+
+fn is(node: &Node, value: f64) -> bool {
+    matches!(node, Node::Const(c) if *c == value)
 }
 
 #[cfg(test)]
@@ -425,26 +612,25 @@ mod tests {
     }
 
     #[test]
-    fn test_report_top_models() {
+    fn test_report_front() {
         let mut engine = Engine::new(
             Config {
                 population_size: 100,
                 seed: Some(7),
-                top_n: 5,
                 ..Default::default()
             },
             linear_dataset(),
         )
         .unwrap();
         let report = engine.step();
-        let top = &report.top;
-        assert!(top.len() <= 5);
-        assert_eq!(top[0].fitness, report.best_fitness);
-        for pair in top.windows(2) {
-            assert!(pair[0].fitness <= pair[1].fitness);
+        let front = &report.front;
+        assert!(!front.is_empty());
+        assert!(report.knee < front.len());
+        assert_eq!(front.last().unwrap().fitness, report.best_fitness);
+        for pair in front.windows(2) {
+            assert!(pair[0].complexity < pair[1].complexity);
+            assert!(pair[0].fitness > pair[1].fitness);
         }
-        let formulas: HashSet<String> = top.iter().map(|m| m.node.to_string()).collect();
-        assert_eq!(formulas.len(), top.len());
     }
 
     /// y = x^2 + 1 on x = -2.0, -1.5, ..., 2.0
@@ -477,7 +663,7 @@ mod tests {
         let mut prev = f64::INFINITY;
         loop {
             let report = engine.step();
-            if report.generation % 5 == 0 || report.done {
+            if report.generation.is_multiple_of(5) || report.done {
                 println!(
                     "gen {:>3}  best {:>10.5}  mean {:>12.3}  size {:>2}  {}",
                     report.generation,
@@ -499,5 +685,135 @@ mod tests {
                 break;
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod pareto_tests {
+    use super::*;
+
+    fn ind(node: Node, fitness: f64) -> Individual {
+        let mut i = Individual::new(node);
+        i.fitness = fitness;
+        i
+    }
+
+    #[test]
+    fn test_front_keeps_only_non_dominated() {
+        let x = || Node::Var(0);
+        let pop = vec![
+            ind(x(), 5.0),
+            ind(Node::Const(1.0), 7.0),
+            ind(Node::binary(BinaryOp::Mul, x(), x()), 1.0),
+            ind(Node::binary(BinaryOp::Add, x(), x()), 6.0),
+            ind(
+                Node::binary(BinaryOp::Mul, x(), Node::binary(BinaryOp::Add, x(), x())),
+                2.0,
+            ),
+            ind(
+                Node::binary(BinaryOp::Mul, x(), Node::binary(BinaryOp::Mul, x(), x())),
+                0.5,
+            ), // 5
+        ];
+        assert_eq!(front_indices(&pop), vec![0, 2, 5]);
+    }
+
+    #[test]
+    fn test_knee_skips_step_from_single_leaf() {
+        let front = [(1, 100.0), (3, 1.0), (9, 0.1), (31, 0.02)];
+        assert_eq!(knee_index(&front), 2);
+    }
+
+    #[test]
+    fn test_knee_prefers_big_jump() {
+        // error falls 100x from 3 to 5 nodes, then barely moves
+        let front = [(1, 10.0), (3, 5.0), (5, 0.05), (9, 0.04), (15, 0.039)];
+        assert_eq!(knee_index(&front), 2);
+    }
+}
+
+#[cfg(test)]
+mod optimize_tests {
+    use super::*;
+
+    #[test]
+    fn test_finds_constants_of_parabola() {
+        // y = 2x^2 + 3, tree c1 * x * x + c2 starting from c1 = 1, c2 = 0
+        let xs: Vec<f64> = (0..21).map(|i| -2.0 + 0.2 * i as f64).collect();
+        let dataset = Dataset::new(
+            &["x"],
+            xs.iter().map(|&x| vec![x]).collect(),
+            "y",
+            xs.iter().map(|&x| 2.0 * x * x + 3.0).collect(),
+        )
+        .unwrap();
+        let x = || Node::Var(0);
+        let mut tree = Node::binary(
+            BinaryOp::Add,
+            Node::binary(
+                BinaryOp::Mul,
+                Node::Const(1.0),
+                Node::binary(BinaryOp::Mul, x(), x()),
+            ),
+            Node::Const(0.0),
+        );
+        let before = fitness_of(&tree, &dataset, &Fitness::Mse);
+        let after = optimize_constants(&mut tree, &dataset, &Fitness::Mse, 200);
+        assert!(after < before * 1e-6, "{before} -> {after}");
+
+        let mut c = Vec::new();
+        collect_constants(&tree, &mut c);
+        assert!(
+            (c[0] - 2.0).abs() < 1e-3 && (c[1] - 3.0).abs() < 1e-3,
+            "{c:?}"
+        );
+    }
+}
+
+#[cfg(test)]
+mod simplify_tests {
+    use super::*;
+
+    fn x() -> Node {
+        Node::Var(0)
+    }
+    fn c(v: f64) -> Node {
+        Node::Const(v)
+    }
+    fn bin(op: BinaryOp, a: Node, b: Node) -> Node {
+        Node::binary(op, a, b)
+    }
+
+    #[test]
+    fn test_folds_constant_subtrees() {
+        // x * (-6.5 + 3.5) -> x * -3
+        let tree = bin(BinaryOp::Mul, x(), bin(BinaryOp::Add, c(-6.5), c(3.5)));
+        assert_eq!(simplify(tree), bin(BinaryOp::Mul, x(), c(-3.0)));
+        // sin(0) + x -> x
+        let tree = bin(BinaryOp::Add, Node::unary(UnaryOp::Sin, c(0.0)), x());
+        assert_eq!(simplify(tree), x());
+    }
+
+    #[test]
+    fn test_identities() {
+        assert_eq!(simplify(bin(BinaryOp::Mul, c(1.0), x())), x());
+        assert_eq!(simplify(bin(BinaryOp::Add, x(), c(0.0))), x());
+        assert_eq!(simplify(bin(BinaryOp::Sub, x(), x())), c(0.0));
+        assert_eq!(simplify(bin(BinaryOp::Div, x(), x())), c(1.0));
+        assert_eq!(simplify(bin(BinaryOp::Mul, x(), c(0.0))), c(0.0));
+        assert_eq!(simplify(bin(BinaryOp::Pow, x(), c(1.0))), x());
+        let neg = |n| Node::unary(UnaryOp::Neg, n);
+        assert_eq!(simplify(neg(neg(x()))), x());
+    }
+
+    #[test]
+    fn test_cascades_bottom_up() {
+        // (x - x) * y + 1 * x  ->  0 * y + x  ->  0 + x  ->  x
+        let tree = bin(
+            BinaryOp::Add,
+            bin(BinaryOp::Mul, bin(BinaryOp::Sub, x(), x()), Node::Var(1)),
+            bin(BinaryOp::Mul, c(1.0), x()),
+        );
+        assert_eq!(simplify(tree), x());
     }
 }

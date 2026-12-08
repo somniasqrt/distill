@@ -17,7 +17,7 @@ pub struct Config {
     pub max_depth: usize,
     pub const_range: Range<f64>,
     pub ops: OperatorSet,
-    pub tournament_size: f64,
+    pub tournament_size: usize,
     pub elitism: f64,
     pub p_cross: f64,
     pub p_mut: f64,
@@ -25,7 +25,8 @@ pub struct Config {
     pub target_fitness: f64,
     pub fitness: Fitness,
     pub seed: Option<u64>,
-    pub top_n: usize,
+    /// gradient steps on the constants of every individual per generation, 0 = off
+    pub const_opt_steps: usize,
 }
 
 impl Config {
@@ -52,10 +53,13 @@ impl Config {
         if target.is_nan() || target < 0.0 {
             return Err(ConfigError::InvalidTarget { target });
         }
+        let k = self.tournament_size;
+        if k < 2 {
+            return Err(ConfigError::LowTournament { k });
+        }
         let probs = [
             ("p_cross", self.p_cross),
             ("p_mut", self.p_mut),
-            ("tournament_size", self.tournament_size),
             ("elitism", self.elitism),
         ];
         if let Some(&(what, found)) = probs.iter().find(|(_, v)| !(0.0..=1.0).contains(v)) {
@@ -67,12 +71,6 @@ impl Config {
     pub fn elite_count(&self) -> usize {
         (self.elitism * self.population_size as f64).ceil().max(1.0) as usize
     }
-
-    pub fn tournament_k(&self) -> usize {
-        (self.tournament_size * self.population_size as f64)
-            .ceil()
-            .max(2.0) as usize
-    }
 }
 
 impl Default for Config {
@@ -82,7 +80,7 @@ impl Default for Config {
             max_depth: 6,
             const_range: -10.0..10.0,
             ops: OperatorSet::new(UnaryOp::ALL.to_vec(), BinaryOp::ALL.to_vec()),
-            tournament_size: 0.01,
+            tournament_size: 5,
             elitism: 0.01,
             p_cross: 0.8,
             p_mut: 0.15,
@@ -90,7 +88,7 @@ impl Default for Config {
             target_fitness: 1e-6,
             fitness: Fitness::Mse,
             seed: None,
-            top_n: 5,
+            const_opt_steps: 5,
         }
     }
 }
@@ -104,6 +102,7 @@ pub enum ConfigError {
     NoGenerations,
     InvalidTarget { target: f64 },
     IncorrectProb { what: &'static str, found: f64 },
+    LowTournament { k: usize },
 }
 
 impl Display for ConfigError {
@@ -128,6 +127,9 @@ impl Display for ConfigError {
             }
             ConfigError::IncorrectProb { what, found } => {
                 write!(f, "{what} must be in range 0..=1, got {found}")
+            }
+            ConfigError::LowTournament { k } => {
+                write!(f, "tournament size must be at least 2, got {k}")
             }
         }
     }
@@ -226,33 +228,14 @@ mod tests {
     }
 
     #[test]
-    fn test_tournament_k() {
-        assert_eq!(
-            Config {
-                tournament_size: 0.01,
-                population_size: 500,
-                ..Default::default()
-            }
-            .tournament_k(),
-            5
-        );
-        assert_eq!(
-            Config {
-                tournament_size: 0.01,
-                population_size: 2,
-                ..Default::default()
-            }
-            .tournament_k(),
-            2
-        );
-        assert_eq!(
-            Config {
-                tournament_size: 1.0,
-                population_size: 500,
-                ..Default::default()
-            }
-            .tournament_k(),
-            500
-        );
+    fn test_low_tournament() {
+        let config = Config {
+            tournament_size: 1,
+            ..Default::default()
+        };
+        assert!(matches!(
+            config.validate(),
+            Err(ConfigError::LowTournament { k: 1 })
+        ));
     }
 }
