@@ -220,7 +220,13 @@ impl Engine {
             })
             .collect();
         let points: Vec<(usize, f64)> = front.iter().map(|m| (m.complexity, m.fitness)).collect();
-        let knee = knee_index(&points);
+        let skip_first = matches!(front.first().map(|m| &m.node), Some(Node::Const(_)));
+        let knee = knee_index(&points, skip_first);
+        let front_mean_fitness = if front.is_empty() {
+            f64::INFINITY
+        } else {
+            front.iter().map(|m| m.fitness).sum::<f64>() / front.len() as f64
+        };
         Report {
             generation,
             done,
@@ -230,6 +236,7 @@ impl Engine {
             best_ind,
             front,
             knee,
+            front_mean_fitness,
         }
     }
 
@@ -296,6 +303,7 @@ pub struct Report {
     pub best_ind: String,
     pub front: Vec<Model>,
     pub knee: usize,
+    pub front_mean_fitness: f64,
 }
 
 #[derive(Clone, Debug)]
@@ -319,7 +327,7 @@ fn front_indices(population: &[Individual]) -> Vec<usize> {
     let mut best = f64::INFINITY;
     let mut front = Vec::new();
     for i in order {
-        if population[i].fitness < best {
+        if population[i].fitness < best * (1.0 - 1e-6) {
             best = population[i].fitness;
             front.push(i);
         }
@@ -327,14 +335,14 @@ fn front_indices(population: &[Individual]) -> Vec<usize> {
     front
 }
 
-fn knee_index(front: &[(usize, f64)]) -> usize {
+fn knee_index(front: &[(usize, f64)], skip_first: bool) -> usize {
     let mut best = front.len().saturating_sub(1);
     let mut best_score = f64::NEG_INFINITY;
     for i in 1..front.len() {
-        let (prev_complexity, prev_fitness) = front[i - 1];
-        if prev_complexity <= 1 {
+        if i == 1 && skip_first {
             continue;
         }
+        let (prev_complexity, prev_fitness) = front[i - 1];
         let (complexity, fitness) = front[i];
         let gain = prev_fitness.max(f64::MIN_POSITIVE).ln() - fitness.max(f64::MIN_POSITIVE).ln();
         let score = gain / (complexity - prev_complexity) as f64;
@@ -719,16 +727,22 @@ mod pareto_tests {
     }
 
     #[test]
-    fn test_knee_skips_step_from_single_leaf() {
+    fn test_knee_skips_step_from_constant() {
         let front = [(1, 100.0), (3, 1.0), (9, 0.1), (31, 0.02)];
-        assert_eq!(knee_index(&front), 2);
+        assert_eq!(knee_index(&front, true), 2);
+    }
+
+    #[test]
+    fn test_knee_keeps_step_from_variable() {
+        let front = [(1, 0.04), (2, 1e-13), (4, 0.99e-13)];
+        assert_eq!(knee_index(&front, false), 1);
     }
 
     #[test]
     fn test_knee_prefers_big_jump() {
         // error falls 100x from 3 to 5 nodes, then barely moves
         let front = [(1, 10.0), (3, 5.0), (5, 0.05), (9, 0.04), (15, 0.039)];
-        assert_eq!(knee_index(&front), 2);
+        assert_eq!(knee_index(&front, true), 2);
     }
 }
 
