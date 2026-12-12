@@ -25,7 +25,6 @@ pub struct Config {
     pub target_fitness: f64,
     pub fitness: Fitness,
     pub seed: Option<u64>,
-    /// gradient steps on the constants of every individual per generation, 0 = off
     pub const_opt_steps: usize,
 }
 

@@ -93,14 +93,12 @@ let engine = Engine::new(config, dataset)?;
 - [x] Ramped half-and-half population initialization
 - [x] Tournament selection and elitism
 - [x] Point mutation (operators, constants, variables)
-- [ ] Subtree crossover and subtree mutation
+- [x] Subtree crossover and subtree mutation
 - [x] Main evolution loop with stopping criteria
 - [x] Parallel fitness evaluation with `rayon`
-- [ ] Pareto front over accuracy and complexity
+- [x] Pareto front over accuracy and complexity
 - [ ] Expression simplification
 - [ ] Hash-consing: share identical subtrees via `Arc` (trees become DAGs), cheaper clones and cached subtree evaluation
-- [ ] CSV input
-- [ ] `distill-studio`: interactive frontend (separate future project)
 
 ## References
 
