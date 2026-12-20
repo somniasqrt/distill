@@ -98,8 +98,7 @@ let engine = Engine::new(config, dataset)?;
 - [x] Parallel fitness evaluation with `rayon`
 - [x] Pareto front over accuracy and complexity
 - [ ] Expression simplification
-- [ ] Hash-consing: share identical subtrees via `Arc` (trees become DAGs), cheaper clones and cached subtree evaluation
-
+- [ ] Exact constant gradients via reverse-mode autodiff (backprop over the expression tree) instead of finite differences
 ## References
 
 - M. Schmidt, H. Lipson. *Distilling Free-Form Natural Laws from Experimental Data.* Science 324(5923), 81–85, 2009. [doi:10.1126/science.1165893](https://doi.org/10.1126/science.1165893)
