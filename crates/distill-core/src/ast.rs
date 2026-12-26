@@ -117,11 +117,7 @@ impl Node {
     }
 
     pub fn count(&self) -> usize {
-        match self {
-            Self::Var(_) | Self::Const(_) => 1,
-            Node::Unary(_, node) => node.count() + 1,
-            Node::Binary(_, left, right) => left.count() + right.count() + 1,
-        }
+        self.iter().count()
     }
 
     pub fn depth(&self) -> usize {
@@ -162,23 +158,7 @@ impl Node {
     }
 
     pub fn get_subtree(&self, target_index: usize) -> &Node {
-        self.get_subtree_rec(&mut 0, target_index)
-            .expect("index out of bounds")
-    }
-
-    fn get_subtree_rec(&self, current_index: &mut usize, target_index: usize) -> Option<&Node> {
-        if *current_index == target_index {
-            Some(self)
-        } else {
-            *current_index += 1;
-            match self {
-                Node::Var(_) | Node::Const(_) => None,
-                Node::Unary(_, node) => node.get_subtree_rec(current_index, target_index),
-                Node::Binary(_, left, right) => left
-                    .get_subtree_rec(current_index, target_index)
-                    .or_else(|| right.get_subtree_rec(current_index, target_index)),
-            }
-        }
+        self.iter().nth(target_index).expect("index out of bound")
     }
 
     pub fn get_subtree_mut(&mut self, target_index: usize) -> &mut Node {
@@ -211,6 +191,26 @@ impl Node {
     pub fn binary(op: BinaryOp, node: Node, node1: Node) -> Node {
         Node::Binary(op, Box::new(node), Box::new(node1))
     }
+
+    pub fn constants(&self) -> Vec<f64> {
+        self.iter().filter_map(|i| if let Node::Const(c) = i {Some(*c)} else {None}).collect()
+    }
+
+    pub fn set_constants(&mut self, values: &[f64]) {
+        self.write_constants(&mut values.iter().copied())
+    }
+
+    fn write_constants(&mut self, values: &mut impl Iterator<Item = f64>) {
+        match self {
+            Node::Var(_) => {}
+            Node::Const(c) => *c = values.next().expect("same number of constants"),
+            Node::Unary(_, a) => a.write_constants(values),
+            Node::Binary(_, a, b) => {
+                a.write_constants(values);
+                b.write_constants(values); 
+            }
+        }
+    }
 }
 
 impl std::fmt::Display for Node {
@@ -224,6 +224,30 @@ impl std::fmt::Display for Node {
             },
             Node::Binary(op, node, node1) => write!(f, "({} {} {})", node, op.symbol(), node1),
         }
+    }
+}
+
+pub struct NodeIter<'a> {
+    stack: Vec<&'a Node>
+}
+
+impl<'a> Iterator for NodeIter<'a> {
+    type Item = &'a Node;
+
+    fn next(&mut self) -> Option<Self::Item> {
+        let popped = self.stack.pop()?;
+        match popped {
+            Node::Var(_) | Node::Const(_) => {},
+            Node::Unary(_, node) => self.stack.push(node),
+            Node::Binary(_, node, node1) => {self.stack.push(node1); self.stack.push(node) },
+        }
+        Some(popped)
+    }
+}
+
+impl Node {
+    pub fn iter(&self) -> NodeIter<'_> {
+        NodeIter { stack: vec![self] }
     }
 }
 
@@ -504,6 +528,48 @@ mod tests {
         assert_eq!(format!("{}", tree.get_subtree(0)), "((2.0000 ^ v0) + v0)");
         assert_eq!(format!("{}", tree.get_subtree(1)), "(2.0000 ^ v0)");
         assert_eq!(format!("{}", tree.get_subtree(2)), "2.0000");
+    }
+
+    #[test]
+    fn test_iter_matches_get_subtree() {
+        let tree = Node::binary(
+            BinaryOp::Add,
+            Node::binary(BinaryOp::Mul, Node::Const(2.0), Node::Var(0)),
+            Node::unary(UnaryOp::Sin, Node::Const(1.0)),
+        );
+        assert_eq!(tree.iter().count(), tree.count());
+        for (i, node) in tree.iter().enumerate() {
+            assert!(std::ptr::eq(node, tree.get_subtree(i)), "index {i}: {node}");
+        }
+    }
+
+    #[test]
+    fn test_iter_preorder() {
+        let tree = Node::binary(
+            BinaryOp::Add,
+            Node::binary(BinaryOp::Mul, Node::Const(2.0), Node::Var(0)),
+            Node::unary(UnaryOp::Sin, Node::Const(1.0)),
+        );
+        let order: Vec<String> = tree.iter().map(|n| n.to_string()).collect();
+        assert_eq!(
+            order,
+            [
+                "((2.0000 * v0) + sin(1.0000))",
+                "(2.0000 * v0)",
+                "2.0000",
+                "v0",
+                "sin(1.0000)",
+                "1.0000",
+            ]
+        );
+    }
+
+    #[test]
+    fn test_iter_single_leaf() {
+        let leaf = Node::Var(0);
+        let nodes: Vec<&Node> = leaf.iter().collect();
+        assert_eq!(nodes.len(), 1);
+        assert!(std::ptr::eq(nodes[0], &leaf));
     }
 
     #[test]

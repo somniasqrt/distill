@@ -247,6 +247,7 @@ impl Engine {
             || self.best().fitness <= self.config.target_fitness
     }
 }
+
 fn mutate(node: &mut Node, ops: &OperatorSet, n_vars: usize, rng: &mut StdRng) {
     let i = rng.random_range(0..node.count());
     let target = node.get_subtree_mut(i);
@@ -354,36 +355,11 @@ fn knee_index(front: &[(usize, f64)], skip_first: bool) -> usize {
     best
 }
 
-fn collect_constants(node: &Node, out: &mut Vec<f64>) {
-    match node {
-        Node::Var(_) => {}
-        Node::Const(c) => out.push(*c),
-        Node::Unary(_, a) => collect_constants(a, out),
-        Node::Binary(_, a, b) => {
-            collect_constants(a, out);
-            collect_constants(b, out);
-        }
-    }
-}
-
-fn write_constants(node: &mut Node, values: &mut impl Iterator<Item = f64>) {
-    match node {
-        Node::Var(_) => {}
-        Node::Const(c) => *c = values.next().expect("same number of constants"),
-        Node::Unary(_, a) => write_constants(a, values),
-        Node::Binary(_, a, b) => {
-            write_constants(a, values);
-            write_constants(b, values);
-        }
-    }
-}
-
 fn optimize_constants(node: &mut Node, dataset: &Dataset, fit: &Fitness, steps: usize) -> f64 {
-    let mut c = Vec::new();
-    collect_constants(node, &mut c);
+    let mut c = node.constants();
     let mut work = node.clone();
     let mut loss_at = |values: &[f64]| {
-        write_constants(&mut work, &mut values.iter().copied());
+        work.set_constants(values);
         fitness_of(&work, dataset, fit)
     };
 
@@ -429,8 +405,12 @@ fn optimize_constants(node: &mut Node, dataset: &Dataset, fit: &Fitness, steps: 
         }
     }
 
-    write_constants(node, &mut c.into_iter());
+    node.set_constants(&c);
     loss
+}
+
+fn grad(node: &Node, ) -> () {
+    todo!()
 }
 
 fn simplify(node: Node) -> Node {
@@ -775,8 +755,7 @@ mod optimize_tests {
         let after = optimize_constants(&mut tree, &dataset, &Fitness::Mse, 200);
         assert!(after < before * 1e-6, "{before} -> {after}");
 
-        let mut c = Vec::new();
-        collect_constants(&tree, &mut c);
+        let c = tree.constants();
         assert!(
             (c[0] - 2.0).abs() < 1e-3 && (c[1] - 3.0).abs() < 1e-3,
             "{c:?}"
